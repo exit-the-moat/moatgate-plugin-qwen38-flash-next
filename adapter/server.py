@@ -27,7 +27,7 @@ def main() -> None:
             PLUGIN_DIR / "serve.sh",
         ],
         health_paths=("/health",),
-        routes=("/v1/chat/completions", "/v1/completions"),
+        routes=("/v1/chat/completions", "/v1/completions", "/tokenize"),
         startup_timeout_s=900.0,
     )
     try:

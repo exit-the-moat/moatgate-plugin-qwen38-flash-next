@@ -1,6 +1,6 @@
 """Unified OpenAI-Compatible HTTP/SSE Server for Qwen4-35B-A3B on 1, 2, or 4 Blackhole Cards.
 
-Runs /opt/qwen4/moatgate_serve (q4/megakernel + q4/tp4-fast + seamless 0..1M Q4_LONG_BF8=1):
+Runs Q4_CODE_DIR (q4/megakernel + q4/tp4-fast + seamless 0..1M Q4_LONG_BF8=1):
   - Quantization (Q4_QUANT):
       * bf4 (default on 1card):    Pure bf4 Turbo (bf4_bf4 MoE + bf4 dense + LoFi, fits 256k on 1 card)
       * bf4_bf8 (default on >1c):  Lossless native bf4_bf8 (zero target requantization, BF8 dense + HiFi2, 1M on 2/4c)
@@ -14,6 +14,7 @@ Endpoints:
   GET  /v1/models
   POST /v1/chat/completions   (stream: true | false)
   POST /v1/completions        (stream: true | false)
+  POST /tokenize
 """
 from __future__ import annotations
 
@@ -1323,7 +1324,7 @@ class OpenAIHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?")[0]
-        if path not in ("/v1/chat/completions", "/v1/completions", "/chat/completions", "/completions"):
+        if path not in ("/v1/chat/completions", "/v1/completions", "/chat/completions", "/completions", "/tokenize"):
             self._send_json(404, {"error": {"message": f"Not found: {path}", "type": "invalid_request_error"}})
             return
         if ENGINE is None or not ENGINE.ready:
@@ -1337,6 +1338,32 @@ class OpenAIHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": {"message": f"Invalid JSON: {e}", "type": "invalid_request_error"}})
             return
 
+        ctk = req.get("chat_template_kwargs") or {}
+        eb = req.get("extra_body") or {}
+        if isinstance(eb, dict) and isinstance(eb.get("chat_template_kwargs"), dict):
+            ctk = {**eb["chat_template_kwargs"], **ctk}
+        enable_thinking = bool(req.get("enable_thinking", ctk.get("enable_thinking", False)))
+        reasoning_effort = req.get("reasoning_effort", ctk.get("reasoning_effort"))
+        preserve_thinking = bool(ctk.get("preserve_thinking", True))
+        tools = None if req.get("tool_choice") == "none" else req.get("tools")
+
+        if path == "/tokenize":
+            messages = req.get("messages")
+            if isinstance(messages, list):
+                prompt_str = format_chat_prompt(
+                    messages,
+                    enable_thinking=enable_thinking,
+                    tools=tools,
+                    reasoning_effort=reasoning_effort,
+                    preserve_thinking=preserve_thinking,
+                )
+            else:
+                prompt_val = req.get("prompt", "")
+                prompt_str = prompt_val[0] if isinstance(prompt_val, list) else str(prompt_val)
+            n_tok = len(ENGINE.tok.encode(prompt_str).ids)
+            self._send_json(200, {"count": n_tok, "tokens": n_tok})
+            return
+
         is_chat = "chat" in path
         stream = bool(req.get("stream", False))
         max_tokens = int(req.get("max_tokens") or req.get("max_completion_tokens") or 2048)
@@ -1347,15 +1374,6 @@ class OpenAIHandler(BaseHTTPRequestHandler):
         stop = req.get("stop")
         seed = req.get("seed")
         req_model = str(req.get("model") or MODEL_ID)
-
-        ctk = req.get("chat_template_kwargs") or {}
-        eb = req.get("extra_body") or {}
-        if isinstance(eb, dict) and isinstance(eb.get("chat_template_kwargs"), dict):
-            ctk = {**eb["chat_template_kwargs"], **ctk}
-        enable_thinking = bool(req.get("enable_thinking", ctk.get("enable_thinking", False)))
-        reasoning_effort = req.get("reasoning_effort", ctk.get("reasoning_effort"))
-        preserve_thinking = bool(ctk.get("preserve_thinking", True))
-        tools = None if req.get("tool_choice") == "none" else req.get("tools")
 
         if is_chat:
             messages = req.get("messages")

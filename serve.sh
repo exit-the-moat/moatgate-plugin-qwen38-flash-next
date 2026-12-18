@@ -59,10 +59,10 @@ fi
 
 if [[ -z "$FP8_DIR" ]]; then
   for cand in \
-    "${MOATGATE_MODELS_DIR:-/data/models/hf}/Qwen/Qwen3.8-Flash-Next-FP8@main" \
-    "/mnt/nvme/moatgate/data/models/hf/Qwen/Qwen3.8-Flash-Next-FP8@main" \
-    "/mnt/nvme/llm-hf/qwen38-flash-next-fp8"; do
-    if [[ -f "$cand/config.json" ]]; then
+    "${MOATGATE_WEIGHTS_DIR:-}" \
+    "${FLASH_MODEL:-}" \
+    "${MOATGATE_MODELS_DIR:-/data/models/hf}/Qwen/Qwen3.8-Flash-Next-FP8@main"; do
+    if [[ -n "$cand" && -f "$cand/config.json" ]]; then
       FP8_DIR="$cand"
       break
     fi
@@ -70,10 +70,9 @@ if [[ -z "$FP8_DIR" ]]; then
 fi
 if [[ -z "$DF2_DIR" ]]; then
   for cand in \
-    "${MOATGATE_MODELS_DIR:-/data/models/hf}/incoai/Qwen3.8-Flash-Next-DFlash2@main" \
-    "/mnt/nvme/moatgate/data/models/hf/incoai/Qwen3.8-Flash-Next-DFlash2@main" \
-    "/mnt/nvme/llm-hf/qwen38-flash-next-dflash2"; do
-    if [[ -f "$cand/model.safetensors" ]]; then
+    "${FLASH_DF2_DIR:-}" \
+    "${MOATGATE_MODELS_DIR:-/data/models/hf}/incoai/Qwen3.8-Flash-Next-DFlash2@main"; do
+    if [[ -n "$cand" && -f "$cand/model.safetensors" ]]; then
       DF2_DIR="$cand"
       break
     fi
@@ -89,16 +88,7 @@ if [[ ! -f "${DF2_DIR}/model.safetensors" ]]; then
   exit 3
 fi
 
-CACHE_DIR="${QWEN38_FN_CACHE_DIR:-}"
-if [[ -z "$CACHE_DIR" ]]; then
-  if [[ -d "/mnt/nvme/qwen38-flash-next-cache" ]]; then
-    CACHE_DIR="/mnt/nvme/qwen38-flash-next-cache"
-  elif [[ -n "${MOATGATE_CACHE_DIR:-}" ]]; then
-    CACHE_DIR="${MOATGATE_CACHE_DIR}"
-  else
-    CACHE_DIR="/data/cache/qwen38-flash-next"
-  fi
-fi
+CACHE_DIR="${QWEN38_FN_CACHE_DIR:-${MOATGATE_CACHE_DIR:-/data/cache/qwen38-flash-next}}"
 WRITABLE_CACHE="${MOATGATE_CACHE_DIR:-$CACHE_DIR}"
 if [[ -w "$CACHE_DIR" ]]; then
   WRITABLE_CACHE="$CACHE_DIR"
@@ -108,7 +98,7 @@ fi
 
 PY_INNER="
 import os, signal, sys
-for p in (os.environ.get('FLASH_CODE_DIR', ''), os.environ.get('ADAPTER_DIR', ''), '/opt/qwen4/flash_next', '/opt/qwen4', '/w/model', '/w'):
+for p in (os.environ.get('FLASH_CODE_DIR', ''), os.environ.get('ADAPTER_DIR', ''), os.environ.get('FLASH_WORK_DIR', ''), '/w/model', '/w'):
     if p and os.path.isdir(p) and p not in sys.path:
         sys.path.insert(0, p)
 import serve_adaptive as s
@@ -118,7 +108,13 @@ def _stop(signum, frame):
     if br is not None:
         br.stop()
     else:
-        raise SystemExit(0)
+        # Aborted during load before BRIDGE/mesh finished initializing:
+        # mark stop requested and exit non-zero (128+signum) rather than SystemExit(0),
+        # so the supervisor knows the mesh was not cleanly closed.
+        req_stop = getattr(s, 'REQUEST_STOP', None)
+        if req_stop is not None:
+            req_stop.set()
+        raise SystemExit(128 + signum)
 
 signal.signal(signal.SIGTERM, _stop)
 signal.signal(signal.SIGINT, _stop)
@@ -128,16 +124,11 @@ print('qwen38-flash-next: mesh closed', flush=True)
 
 # ------------------------------------------------------------------ In-container native path
 if [[ "$IN_CONTAINER" -eq 1 ]]; then
-  CODE_DIR="${FLASH_CODE_DIR:-/opt/qwen4/flash_next}"
+  FLASH_WORK="${FLASH_WORK_DIR:-/w}"
+  CODE_DIR="${FLASH_CODE_DIR:-/opt/qwen38-flash-next/model}"
   [[ -d "$CODE_DIR" ]] || CODE_DIR="/w/model"
   MGD="${FLASH_MGD:-${CODE_DIR}/p5prep/mgd_1x4_ring_ink.textproto}"
-  if [[ -n "${QWEN38_TT_METAL_HOME:-}" ]]; then
-    TT_HOME="${QWEN38_TT_METAL_HOME}"
-  elif [[ -d /opt/ep0/tt-metal ]]; then
-    TT_HOME="/opt/ep0/tt-metal"
-  else
-    TT_HOME="${TT_METAL_HOME:-/home/container_app_user/tt-metal}"
-  fi
+  TT_HOME="${QWEN38_TT_METAL_HOME:-${TT_METAL_HOME:-/home/container_app_user/tt-metal}}"
 
   # Ensure /out symlink or cache dir exists for fl_unified_profile / flash_tp caches
   if [[ ! -e /out ]]; then
@@ -145,23 +136,48 @@ if [[ "$IN_CONTAINER" -eq 1 ]]; then
   fi
 
   CHILD_PID=""
+  CHILD_RC=1
+  STOP_SIGNALLED=0
   CLEANED=0
+  on_signal_container() {
+    STOP_SIGNALLED=1
+    cleanup_container 0
+    exit "$CHILD_RC"
+  }
   cleanup_container() {
+    local exit_rc="${1:-$?}"
     if [[ "$CLEANED" -eq 1 ]]; then
       return
     fi
     CLEANED=1
     trap - TERM INT EXIT
-    if [[ -n "$CHILD_PID" ]] && kill -0 "$CHILD_PID" 2>/dev/null; then
-      kill -TERM "$CHILD_PID" 2>/dev/null || true
-      wait "$CHILD_PID" 2>/dev/null || true
+    local clean=0
+    if [[ "$STOP_SIGNALLED" -eq 1 ]]; then
+      if [[ -n "$CHILD_PID" ]] && kill -0 "$CHILD_PID" 2>/dev/null; then
+        kill -TERM "$CHILD_PID" 2>/dev/null || true
+        CHILD_RC=0
+        wait "$CHILD_PID" 2>/dev/null || CHILD_RC=$?
+        if [[ "$CHILD_RC" -eq 0 ]]; then
+          clean=1
+        fi
+      elif [[ "$CHILD_RC" -eq 0 ]]; then
+        clean=1
+      fi
+    elif [[ "$exit_rc" -eq 0 && "$CHILD_RC" -eq 0 ]]; then
+      clean=1
     fi
-    echo "MOATGATE_CLOSED"
+    if [[ "$clean" -eq 1 ]]; then
+      echo "MOATGATE_CLOSED"
+    fi
   }
-  trap cleanup_container TERM INT EXIT
+  trap on_signal_container TERM INT
+  trap 'cleanup_container $?' EXIT
 
   unset LD_LIBRARY_PATH || true
-  if [[ -f /home/container_app_user/tt-metal/python_env/bin/activate ]]; then
+  if [[ -f "${PYTHON_ENV_DIR:-$TT_HOME/python_env}/bin/activate" ]]; then
+    # shellcheck disable=SC1091
+    source "${PYTHON_ENV_DIR:-$TT_HOME/python_env}/bin/activate"
+  elif [[ -f /home/container_app_user/tt-metal/python_env/bin/activate ]]; then
     # shellcheck disable=SC1091
     source /home/container_app_user/tt-metal/python_env/bin/activate
   elif [[ -f /opt/venv/bin/activate ]]; then
@@ -171,6 +187,7 @@ if [[ "$IN_CONTAINER" -eq 1 ]]; then
 
   export FLASH_MODEL="${FP8_DIR}"
   export FLASH_CODE_DIR="${CODE_DIR}"
+  export FLASH_WORK_DIR="${FLASH_WORK}"
   export ADAPTER_DIR="${SCRIPT_DIR}/adapter"
   export SERVE_MODEL_ID="qwen38-flash-next"
   export SERVE_TOK_PATH="${FP8_DIR}/tokenizer.json"
@@ -192,7 +209,7 @@ if [[ "$IN_CONTAINER" -eq 1 ]]; then
   fi
   export TT_METAL_LOGS_PATH="${WRITABLE_CACHE}/ttlogs_q38fn_adaptive_${PORT}"
   export TT_METAL_INSPECTOR=0
-  export PYTHONPATH="${TT_HOME}:${TT_HOME}/ttnn:${CODE_DIR}:${SCRIPT_DIR}/adapter:/opt/qwen4"
+  export PYTHONPATH="${TT_HOME}:${TT_HOME}/ttnn:${CODE_DIR}:${SCRIPT_DIR}/adapter:${FLASH_WORK}"
   export PYTHONDONTWRITEBYTECODE=1
   export ARCH_NAME=blackhole
   export TT_VISIBLE_DEVICES="${CARDS}"
@@ -208,38 +225,67 @@ if [[ "$IN_CONTAINER" -eq 1 ]]; then
   mkdir -p "$TT_METAL_CACHE" "$TT_METAL_LOGS_PATH"
   python3 -u -c "$PY_INNER" &
   CHILD_PID=$!
-  wait "$CHILD_PID"
+  CHILD_RC=0
+  wait "$CHILD_PID" || CHILD_RC=$?
   CHILD_PID=""
-  exit 0
+  exit "$CHILD_RC"
 fi
 
 # ------------------------------------------------------------------ Host bare-metal sibling podman path
-MGD="/w/flash_next/p5prep/mgd_1x4_ring_ink.textproto"
+FLASH_WORK_HOST="${FLASH_WORK_DIR:-/opt/qwen38-flash-next}"
+FLASH_CODE_HOST="${FLASH_CODE_DIR:-${FLASH_WORK_HOST}/model}"
+TT_HOME_HOST="${QWEN38_TT_METAL_HOME:-${TT_METAL_HOME:-/home/container_app_user/tt-metal}}"
+MGD="${FLASH_MGD:-/w/model/p5prep/mgd_1x4_ring_ink.textproto}"
 ACQUIRED_LOCKS=()
 POD_PID=""
+POD_RC=1
+STOP_SIGNALLED=0
 CLEANED=0
 
+on_signal() {
+  STOP_SIGNALLED=1
+  cleanup 0
+  exit "$POD_RC"
+}
+
 cleanup() {
+  local exit_rc="${1:-$?}"
   if [[ "$CLEANED" -eq 1 ]]; then
     return
   fi
   CLEANED=1
   trap - TERM INT EXIT
-  echo "Closing qwen38-adaptive container ${CNAME}..."
-  podman stop -t 20 "$CNAME" >/dev/null 2>&1 || true
-  if [[ -n "$POD_PID" ]]; then
-    wait "$POD_PID" 2>/dev/null || true
+  local clean=0
+  if [[ "$STOP_SIGNALLED" -eq 1 ]]; then
+    echo "Closing qwen38-adaptive container ${CNAME}..."
+    podman stop -t 20 "$CNAME" >/dev/null 2>&1 || true
+    if [[ -n "$POD_PID" ]]; then
+      POD_RC=0
+      wait "$POD_PID" 2>/dev/null || POD_RC=$?
+      if [[ "$POD_RC" -eq 0 ]]; then
+        clean=1
+      fi
+    elif [[ "$POD_RC" -eq 0 ]]; then
+      clean=1
+    fi
+  elif [[ "$exit_rc" -eq 0 && "$POD_RC" -eq 0 ]]; then
+    clean=1
   fi
   podman rm -f "$CNAME" >/dev/null 2>&1 || true
   for lk in "${ACQUIRED_LOCKS[@]}"; do
     rm -rf "$lk" || true
   done
-  echo "MOATGATE_CLOSED"
+  if [[ "$clean" -eq 1 ]]; then
+    echo "MOATGATE_CLOSED"
+  fi
 }
-trap cleanup TERM INT EXIT
+trap on_signal TERM INT
+trap 'cleanup $?' EXIT
 
+LOCK_DIR="${MOATGATE_LOCK_DIR:-/var/run/moatgate}"
+mkdir -p "$LOCK_DIR"
 for c in "${CARD_ARR[@]}"; do
-  lk="/opt/ep0/card${c}.lock"
+  lk="${LOCK_DIR}/card${c}.lock"
   if ! mkdir "$lk" 2>/dev/null; then
     echo "LOCK_BUSY $lk: $(cat "$lk/owner" 2>/dev/null || echo unknown)" >&2
     exit 98
@@ -251,19 +297,23 @@ done
 
 podman rm -f "$CNAME" >/dev/null 2>&1 || true
 
+OPT_MOUNTS=()
+[[ -d "$TT_HOME_HOST" ]] && OPT_MOUNTS+=(-v "${TT_HOME_HOST}:${TT_HOME_HOST}:ro")
+[[ -n "${TT_TOPO_SCRIPT:-}" && -f "${TT_TOPO_SCRIPT}" ]] && OPT_MOUNTS+=(-v "${TT_TOPO_SCRIPT}:${TT_TOPO_SCRIPT}:ro")
+
 podman run --rm --name "$CNAME" --network=host \
   --ulimit memlock=-1:-1 --device /dev/tenstorrent --security-opt=label=disable --ipc=host \
   -v /dev/hugepages-1G:/dev/hugepages-1G \
-  -v /opt/ep0/tt-metal:/opt/ep0/tt-metal:ro \
-  -v /opt/ep0/topo4.py:/opt/ep0/topo4.py:ro \
-  -v /opt/qwen4:/w \
-  -v /opt/qwen4/flash_next:/w/model:ro \
+  "${OPT_MOUNTS[@]}" \
+  -v "${FLASH_WORK_HOST}:/w" \
+  -v "${FLASH_CODE_HOST}:/w/model:ro" \
   -v "${SCRIPT_DIR}/adapter/serve_adaptive.py:/w/serve_adaptive.py:ro" \
   -v "${CACHE_DIR}:/out" \
   -v "${DF2_DIR}:/models/df2:ro" \
   -v "${FP8_DIR}:/models/qwen4:ro" \
   -e "FLASH_MODEL=/models/qwen4" \
   -e "FLASH_CODE_DIR=/w/model" \
+  -e "FLASH_WORK_DIR=/w" \
   -e "ADAPTER_DIR=/w" \
   -e "SERVE_MODEL_ID=qwen38-flash-next" \
   -e "SERVE_TOK_PATH=/models/qwen4/tokenizer.json" \
@@ -277,11 +327,11 @@ podman run --rm --name "$CNAME" --network=host \
   -e "MOATGATE_PLAIN_MAX_B=${PLAIN_MAX_B}" \
   -e "TRACE_MB=${TRACE_MB:-160}" \
   -e "TT_LOGGER_LEVEL=Error" \
-  -e "TT_METAL_HOME=/opt/ep0/tt-metal" \
+  -e "TT_METAL_HOME=${TT_HOME_HOST}" \
   -e "TT_METAL_CACHE=/out/ttjit_q38fn_${CARDS//,/_}" \
   -e "TT_METAL_LOGS_PATH=/out/ttlogs_q38fn_adaptive_${PORT}" \
   -e "TT_METAL_INSPECTOR=0" \
-  -e "PYTHONPATH=/opt/ep0/tt-metal:/opt/ep0/tt-metal/ttnn:/w/model:/w" \
+  -e "PYTHONPATH=${TT_HOME_HOST}:${TT_HOME_HOST}/ttnn:/w/model:/w" \
   -e "PYTHONDONTWRITEBYTECODE=1" \
   -e "ARCH_NAME=blackhole" \
   -e "TT_VISIBLE_DEVICES=${CARDS}" \
@@ -297,5 +347,7 @@ podman run --rm --name "$CNAME" --network=host \
   "unset LD_LIBRARY_PATH; source /home/container_app_user/tt-metal/python_env/bin/activate; exec python3 -u -c \"\$SERVE_PY_INNER\"" &
 
 POD_PID=$!
-wait "$POD_PID"
+POD_RC=0
+wait "$POD_PID" || POD_RC=$?
 POD_PID=""
+exit "$POD_RC"

@@ -13,13 +13,13 @@ def main() -> None:
     r = Runner("qwen38-flash-next", close_marker="qwen38-flash-next: mesh closed (fake)")
 
     @r.app.middleware("http")
-    async def check_sampling(request: Request, call_next):
+    async def greedy_only(request: Request, call_next):
         if request.url.path == "/v1/chat/completions":
             body = await request.json()
-            temp = float(body.get("temperature", 0))
-            if not (0.0 <= temp <= 2.0):
+            temp = body.get("temperature", 0)
+            if temp not in (None, 0, 0.0):
                 return JSONResponse(
-                    {"error": {"message": "temperature must be between 0 and 2",
+                    {"error": {"message": "temperature must be 0 (greedy only)",
                                "type": "invalid_request_error", "param": "temperature"}},
                     status_code=400,
                 )

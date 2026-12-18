@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Moatgate Adaptive Continuous-Batching OpenAI HTTP/SSE Server for Qwen3.8-Flash-Next (4x p150a).
 
-Backed by `/opt/qwen4/flash_next/fl_adaptive_engine.py` (`q38/unified-best` + `fl_unified_profile.py`):
+Backed by `fl_adaptive_engine.py` (`FLASH_CODE_DIR`, `q38/unified-best` + `fl_unified_profile.py`):
   - Shared 1M-token blk4 paged KV pool (`Blk4PageManager`) + Lightning Indexer enabled at ALL depths.
   - 4-card Phase-4 Turbo Prefill (`TPPrefillB`) capturing KV + GDN + PLE + 256-tok DFlash2 draft taps.
   - Adaptive Decode Mode Switcher (ZERO KV page migration, ZERO re-prefill, 0 leaked pages):
@@ -28,9 +28,8 @@ from typing import Dict, List, Optional
 
 for _p in (
     os.environ.get("FLASH_CODE_DIR", ""),
-    "/opt/qwen4/flash_next",
+    os.environ.get("FLASH_WORK_DIR", ""),
     "/w/model",
-    "/opt/qwen4",
     "/w",
 ):
     if _p and os.path.isdir(_p) and _p not in sys.path:
@@ -430,6 +429,7 @@ class AdaptiveServingBridge:
 
 
 BRIDGE: Optional[AdaptiveServingBridge] = None
+REQUEST_STOP = threading.Event()
 
 
 class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
@@ -481,7 +481,7 @@ class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?")[0]
-        if path not in ("/v1/chat/completions", "/v1/completions", "/chat/completions", "/completions"):
+        if path not in ("/v1/chat/completions", "/v1/completions", "/chat/completions", "/completions", "/tokenize"):
             self._send_json(404, {"error": {"message": f"Not found: {path}", "type": "invalid_request_error"}})
             return
         if BRIDGE is None or not BRIDGE.ready:
@@ -494,12 +494,6 @@ class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": {"message": f"Invalid JSON: {e}", "type": "invalid_request_error"}})
             return
 
-        is_chat = "chat" in path
-        stream = bool(req.get("stream", False))
-        max_tokens = int(req.get("max_tokens") or req.get("max_completion_tokens") or 2048)
-        stop = req.get("stop")
-        req_model = str(req.get("model") or MODEL_ID)
-
         ctk = req.get("chat_template_kwargs") or {}
         eb = req.get("extra_body") or {}
         if isinstance(eb, dict) and isinstance(eb.get("chat_template_kwargs"), dict):
@@ -508,6 +502,40 @@ class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
         reasoning_effort = req.get("reasoning_effort", ctk.get("reasoning_effort"))
         preserve_thinking = bool(ctk.get("preserve_thinking", True))
         tools = None if req.get("tool_choice") == "none" else req.get("tools")
+
+        if path == "/tokenize":
+            messages = req.get("messages")
+            if isinstance(messages, list):
+                prompt_str = format_chat_prompt(
+                    messages,
+                    enable_thinking=enable_thinking,
+                    tools=tools,
+                    reasoning_effort=reasoning_effort,
+                    preserve_thinking=preserve_thinking,
+                )
+            else:
+                prompt_val = req.get("prompt", "")
+                prompt_str = prompt_val[0] if isinstance(prompt_val, list) else str(prompt_val)
+            n_tok = len(BRIDGE.tok.encode(prompt_str).ids)
+            self._send_json(200, {"count": n_tok, "tokens": n_tok})
+            return
+
+        temp = req.get("temperature")
+        if temp is not None:
+            try:
+                temp_f = float(temp)
+            except (TypeError, ValueError):
+                self._send_json(400, {"error": {"message": "temperature must be a number", "type": "invalid_request_error", "param": "temperature"}})
+                return
+            if temp_f != 0.0:
+                self._send_json(400, {"error": {"message": "temperature must be 0 (greedy only)", "type": "invalid_request_error", "param": "temperature"}})
+                return
+
+        is_chat = "chat" in path
+        stream = bool(req.get("stream", False))
+        max_tokens = int(req.get("max_tokens") or req.get("max_completion_tokens") or 2048)
+        stop = req.get("stop")
+        req_model = str(req.get("model") or MODEL_ID)
 
         if is_chat:
             messages = req.get("messages")
@@ -640,6 +668,8 @@ def main() -> None:
     log(f"HTTP listener bound on http://{HOST}:{PORT} (serving /health=loading until READY)...")
     try:
         BRIDGE = AdaptiveServingBridge()
+        if REQUEST_STOP.is_set():
+            BRIDGE.stop()
         BRIDGE.run_worker_loop()
     finally:
         srv.shutdown()
