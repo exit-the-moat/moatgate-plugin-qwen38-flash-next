@@ -1,0 +1,82 @@
+schema: 1
+id: qwen38-flash-next
+version: 1.0.0
+display_name: "Qwen3.8-Flash-Next (125B-A6B + DFlash2 + Shared 1024t Paged Prefix KV)"
+summary: "125B MoE + 51B N-gram PLE (6B active, 512 experts top-10, q4_megakernel bf4/bf4_bf8 on 4x p150a TP4 + incoai DFlash2 + shared paged KV)"
+modality: chat
+api: [POST /v1/chat/completions, POST /v1/messages]
+model_names: [qwen38-flash-next]
+tool_parser: qwen3
+vision: false
+runtime:
+  tt_metal: de59f8a
+  entry: [python, -u, -m, adapter.server]
+  fake_entry: [python, -m, adapter.fake_runner]
+  close_marker: "qwen38-flash-next: mesh closed|qwen4: mesh closed|clean close done|MOATGATE_CLOSED"
+  ready_marker: "READY"
+  open_failure:
+    - "Timed out while waiting for active ethernet core"
+  phases:
+    - {match: "cache_build|converting|bf4bf8|dbf4", phase: cache_build}
+    - {match: "(?i)warm", phase: warmup}
+topologies:
+  - name: 4card
+    cards: 4
+    links: required
+    mesh: [1, 4]
+    env: {Q4_QUANT: bf4_bf8, SERVE_MAX_CTX: auto, SERVE_DRAM_HEADROOM_GB: "3.2", OMP_NUM_THREADS: "2"}
+    card_dram_gb: 31.9
+    host_ram_gb: unmeasured
+    cpu_threads: 2
+    max_concurrency: 4
+    queue_depth: 32
+    context: 262144
+    load_min: {warm: 4.4}
+    load_min_source: "4x p150a TP4 Lossless bf4_bf8 (265.1s warm ready, 31.91/34.06 GiB/card, 3.30 GB headroom)"
+    reset_after_stop: always
+  - name: 4card-bf4
+    cards: 4
+    links: required
+    mesh: [1, 4]
+    env: {Q4_QUANT: bf4, SERVE_MAX_CTX: auto, SERVE_DRAM_HEADROOM_GB: "4.5", OMP_NUM_THREADS: "2"}
+    card_dram_gb: 25.9
+    host_ram_gb: unmeasured
+    cpu_threads: 2
+    max_concurrency: 4
+    queue_depth: 32
+    context: 262144
+    load_min: {warm: 3.2}
+    load_min_source: "4x p150a TP4 Pure bf4 Turbo (191.4s warm ready, 25.94/34.06 GiB/card, 9.27 GB headroom)"
+    reset_after_stop: always
+models:
+  - {repo: Qwen/Qwen3.8-Flash-Next-FP8, revision: main, local_name: qwen38-flash-next-fp8,
+     size_gb: 185.6, licence: Apache-2.0}
+  - {repo: incoai/Qwen3.8-Flash-Next-DFlash2, revision: main, local_name: qwen38-flash-next-dflash2,
+     size_gb: 1.21, licence: Apache-2.0}
+licence:
+  spdx: Apache-2.0
+  osi: true
+  attribution: "Alibaba Qwen Team (Qwen3.8-Flash-Next-FP8); incoai / z-lab (DFlash2 draft)"
+  summary: "Both Qwen/Qwen3.8-Flash-Next-FP8 and incoai/Qwen3.8-Flash-Next-DFlash2 are Apache-2.0."
+  restrictions: []
+sampling: {temperature: [0, 2]}
+fake: true
+requires:
+  plugin_api: 1
+  moatgate: ">=0.1, <0.5"
+  runtime: image:de59f8a
+  firmware: ">=19.15.0"
+  tt_kmd: ">=2.11.0"
+  arch: blackhole
+  boards: [p150a]
+build:
+  kind: none
+  steps: []
+permissions:
+  network_at_runtime: false
+  host_ram_gb: unmeasured
+  writes: [cache]
+cache_gb: {4card-bf4: 70, 4card: 89}
+facts:
+  - {fact: "4-card TP4 Lossless bf4_bf8 (262k ctx, 31.91/34.06 GiB/card): GSM-60 59/60 (98.3%, GSM-12 12/12), 118.09 med / 167.14 peak tok/s DF2 (AL=3.17, warm 114-167 tok/s), 5/5 cold NIAH 8.5k->233k (4,421-5,344 tok/s HTTP prefill, 45.6s @ 233k, 49.0-54.9 tok/s 160t decode), 17.9x @ 233k prefix cache", source: "fedora-ai 4x p150a live HTTP benchmark"}
+  - {fact: "4-card TP4 Pure bf4 Turbo (262k ctx, 25.94/34.06 GiB/card): GSM-60 59/60 (98.3%, GSM-12 12/12), 128.57 agg / 127.63 med / 155.51 peak tok/s DF2 (AL=3.11; 160.8 tok/s direct Fib, 35.80 tok/s Plain M=1 baseline), 5/5 cold NIAH 8.5k->233k (4,567-5,360 tok/s HTTP / 8,889 tok/s kernel prefill, 45.3s @ 233k, 60.0-63.7 tok/s 160t decode), 18.1x @ 233k prefix cache", source: "fedora-ai 4x p150a live HTTP benchmark"}
