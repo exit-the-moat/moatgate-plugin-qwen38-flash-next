@@ -1,8 +1,8 @@
 schema: 1
 id: qwen38-flash-next
-version: 1.0.0
-display_name: "Qwen3.8-Flash-Next (125B-A6B + DFlash2 + Shared 1024t Paged Prefix KV)"
-summary: "125B MoE + 51B N-gram PLE (6B active, 512 experts top-10, q4_megakernel bf4/bf4_bf8 on 4x p150a TP4 + incoai DFlash2 + shared paged KV)"
+version: 1.1.0
+display_name: "Qwen3.8-Flash-Next (125B-A6B Adaptive DF2/Plain + 1M Paged KV)"
+summary: "125B MoE + 51B N-gram PLE (6B active, q38/unified-best serve_adaptive.py on 4x p150a TP4: DF2 B<=4 / Plain B<=32, LightningIndexer ON, up to 958k ctx)"
 modality: chat
 api: [POST /v1/chat/completions, POST /v1/messages]
 model_names: [qwen38-flash-next]
@@ -16,6 +16,8 @@ runtime:
   ready_marker: "READY"
   open_failure:
     - "Timed out while waiting for active ethernet core"
+    - "wait_for_fabric_router_sync"
+    - "(?i)fabric\\s+router\\s+sync"
   phases:
     - {match: "cache_build|converting|bf4bf8|dbf4", phase: cache_build}
     - {match: "(?i)warm", phase: warmup}
@@ -28,9 +30,9 @@ topologies:
     card_dram_gb: 31.9
     host_ram_gb: unmeasured
     cpu_threads: 2
-    max_concurrency: 4
-    queue_depth: 32
-    context: 262144
+    max_concurrency: 32
+    queue_depth: 64
+    context: 958464
     load_min: {warm: 4.4}
     load_min_source: "4x p150a TP4 Lossless bf4_bf8 (265.1s warm ready, 31.91/34.06 GiB/card, 3.30 GB headroom)"
     reset_after_stop: always
@@ -42,9 +44,9 @@ topologies:
     card_dram_gb: 25.9
     host_ram_gb: unmeasured
     cpu_threads: 2
-    max_concurrency: 4
-    queue_depth: 32
-    context: 262144
+    max_concurrency: 32
+    queue_depth: 64
+    context: 958464
     load_min: {warm: 3.2}
     load_min_source: "4x p150a TP4 Pure bf4 Turbo (191.4s warm ready, 25.94/34.06 GiB/card, 9.27 GB headroom)"
     reset_after_stop: always
