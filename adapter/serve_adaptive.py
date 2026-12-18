@@ -15,6 +15,7 @@ Side-by-side opt-in adapter (leaves existing `adapter/serve_openai.py` and `serv
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import sys
@@ -251,8 +252,10 @@ class AdaptiveServingBridge:
             stop_list = []
         elif isinstance(stop, str):
             stop_list = [stop] if stop else []
-        else:
+        elif isinstance(stop, list):
             stop_list = [str(s) for s in stop if s]
+        else:
+            raise ValueError("stop must be a string or list of strings")
 
         if not prompt_ids:
             prompt_ids = [self.tok.token_to_id("<|im_start|>") or 1]
@@ -489,23 +492,38 @@ class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
             return
         try:
             clen = int(self.headers.get("Content-Length", "0"))
+            if clen < 0:
+                raise ValueError("negative Content-Length")
             req = json.loads(self.rfile.read(clen).decode("utf-8"))
         except Exception as e:  # noqa: BLE001
             self._send_json(400, {"error": {"message": f"Invalid JSON: {e}", "type": "invalid_request_error"}})
             return
+        if not isinstance(req, dict):
+            self._send_json(400, {"error": {"message": "Request body must be a JSON object", "type": "invalid_request_error"}})
+            return
 
-        ctk = req.get("chat_template_kwargs") or {}
-        eb = req.get("extra_body") or {}
+        ctk_raw = req.get("chat_template_kwargs")
+        if ctk_raw is not None and not isinstance(ctk_raw, dict):
+            self._send_json(400, {"error": {"message": "chat_template_kwargs must be an object", "type": "invalid_request_error", "param": "chat_template_kwargs"}})
+            return
+        ctk = dict(ctk_raw) if isinstance(ctk_raw, dict) else {}
+        eb = req.get("extra_body")
         if isinstance(eb, dict) and isinstance(eb.get("chat_template_kwargs"), dict):
             ctk = {**eb["chat_template_kwargs"], **ctk}
         enable_thinking = bool(req.get("enable_thinking", ctk.get("enable_thinking", False)))
         reasoning_effort = req.get("reasoning_effort", ctk.get("reasoning_effort"))
         preserve_thinking = bool(ctk.get("preserve_thinking", True))
         tools = None if req.get("tool_choice") == "none" else req.get("tools")
+        if tools is not None and not isinstance(tools, list):
+            self._send_json(400, {"error": {"message": "tools must be a list", "type": "invalid_request_error", "param": "tools"}})
+            return
 
         if path == "/tokenize":
             messages = req.get("messages")
-            if isinstance(messages, list):
+            if messages is not None:
+                if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+                    self._send_json(400, {"error": {"message": "messages must be a list of objects", "type": "invalid_request_error", "param": "messages"}})
+                    return
                 prompt_str = format_chat_prompt(
                     messages,
                     enable_thinking=enable_thinking,
@@ -515,17 +533,22 @@ class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
                 )
             else:
                 prompt_val = req.get("prompt", "")
-                prompt_str = prompt_val[0] if isinstance(prompt_val, list) else str(prompt_val)
+                if isinstance(prompt_val, list):
+                    prompt_str = str(prompt_val[0]) if prompt_val else ""
+                else:
+                    prompt_str = str(prompt_val)
             n_tok = len(BRIDGE.tok.encode(prompt_str).ids)
             self._send_json(200, {"count": n_tok, "tokens": n_tok})
             return
 
         temp = req.get("temperature")
         if temp is not None:
-            try:
-                temp_f = float(temp)
-            except (TypeError, ValueError):
-                self._send_json(400, {"error": {"message": "temperature must be a number", "type": "invalid_request_error", "param": "temperature"}})
+            if isinstance(temp, bool) or not isinstance(temp, (int, float)):
+                self._send_json(400, {"error": {"message": "temperature must be a finite number", "type": "invalid_request_error", "param": "temperature"}})
+                return
+            temp_f = float(temp)
+            if not math.isfinite(temp_f):
+                self._send_json(400, {"error": {"message": "temperature must be a finite number", "type": "invalid_request_error", "param": "temperature"}})
                 return
             if temp_f != 0.0:
                 self._send_json(400, {"error": {"message": "temperature must be 0 (greedy only)", "type": "invalid_request_error", "param": "temperature"}})
@@ -533,14 +556,26 @@ class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
 
         is_chat = "chat" in path
         stream = bool(req.get("stream", False))
-        max_tokens = int(req.get("max_tokens") or req.get("max_completion_tokens") or 2048)
+        raw_max_tokens = req.get("max_tokens")
+        if raw_max_tokens is None:
+            raw_max_tokens = req.get("max_completion_tokens")
+        if raw_max_tokens is None:
+            max_tokens = 2048
+        elif isinstance(raw_max_tokens, bool) or not isinstance(raw_max_tokens, int) or raw_max_tokens < 1:
+            self._send_json(400, {"error": {"message": "max_tokens must be a positive integer", "type": "invalid_request_error", "param": "max_tokens"}})
+            return
+        else:
+            max_tokens = raw_max_tokens
         stop = req.get("stop")
+        if stop is not None and not isinstance(stop, (str, list)):
+            self._send_json(400, {"error": {"message": "stop must be a string or list of strings", "type": "invalid_request_error", "param": "stop"}})
+            return
         req_model = str(req.get("model") or MODEL_ID)
 
         if is_chat:
             messages = req.get("messages")
-            if not isinstance(messages, list) or len(messages) == 0:
-                self._send_json(400, {"error": {"message": "messages must be a non-empty list", "type": "invalid_request_error"}})
+            if not isinstance(messages, list) or len(messages) == 0 or not all(isinstance(m, dict) for m in messages):
+                self._send_json(400, {"error": {"message": "messages must be a non-empty list of objects", "type": "invalid_request_error", "param": "messages"}})
                 return
             prompt_str = format_chat_prompt(
                 messages,
@@ -551,7 +586,10 @@ class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
             )
         else:
             prompt_val = req.get("prompt", "")
-            prompt_str = prompt_val[0] if isinstance(prompt_val, list) else str(prompt_val)
+            if isinstance(prompt_val, list):
+                prompt_str = str(prompt_val[0]) if prompt_val else ""
+            else:
+                prompt_str = str(prompt_val)
 
         prompt_ids = BRIDGE.tok.encode(prompt_str).ids
         cid = ("chatcmpl-" if is_chat else "cmpl-") + uuid.uuid4().hex[:16]
