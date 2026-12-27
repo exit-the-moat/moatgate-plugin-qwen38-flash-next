@@ -40,7 +40,8 @@ def _setr_lib():
     global _SETR
     if _SETR is None:
         import ctypes
-        _SETR = ctypes.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libsetr.so"))
+        from native_ext import ensure_so
+        _SETR = ctypes.CDLL(ensure_so("setr.c", "libsetr.so"))
         P_ = ctypes.c_void_p
         _SETR.setr_route.argtypes = [P_, ctypes.c_int, ctypes.c_int, ctypes.c_int, P_, ctypes.c_int, P_, P_, ctypes.c_int,
                                      ctypes.c_int, P_, P_, P_, P_]

@@ -702,7 +702,8 @@ class HostPLE:
         if hasattr(self, "_c_ple"):
             return
         import ctypes
-        so_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libple_fast.so")
+        from native_ext import ensure_so
+        so_p = ensure_so("ple_fast.c", "libple_fast.so", cflags=("-pthread",))
         lib = ctypes.CDLL(so_p)
         _batch_u16_args = [
             ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,

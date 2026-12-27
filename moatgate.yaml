@@ -33,7 +33,7 @@ topologies:
     max_concurrency: 32
     queue_depth: 64
     context: 958464
-    load_min: {warm: 4.4}
+    load_min: {warm: 4.4, cold: 35}
     load_min_source: "4x p150a TP4 Lossless bf4_bf8 (265.1s warm ready, 31.91/34.06 GiB/card, 3.30 GB headroom)"
     reset_after_stop: always
   - name: 4card-bf4
@@ -47,7 +47,7 @@ topologies:
     max_concurrency: 32
     queue_depth: 64
     context: 1200000
-    load_min: {warm: 3.2}
+    load_min: {warm: 3.2, cold: 35}
     load_min_source: "4x p150a TP4 Pure bf4 Turbo (20.53 GB/card resident, 11.10 GiB/card free before KV -> 1.13M tuned / 1.27M aggressive shared paged KV)"
     reset_after_stop: always
 models:

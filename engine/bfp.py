@@ -58,9 +58,12 @@ def unpack(b, fmt, K, N):
     return v
 
 _lib = None
-def lib(path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "libbfpmv.so")):
+def lib(path=None):
     global _lib
     if _lib is None:
+        if path is None or not os.path.isfile(path):
+            from native_ext import ensure_so
+            path = ensure_so("bfpmv.c", "libbfpmv.so", cflags=("-fopenmp",))
         _lib = ctypes.CDLL(path)
         P = ctypes.c_void_p
         _lib.bfp_mv.argtypes = [P, ctypes.c_int, ctypes.c_int, ctypes.c_int, P, P]

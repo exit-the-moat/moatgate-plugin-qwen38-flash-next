@@ -221,7 +221,22 @@ if [[ "$IN_CONTAINER" -eq 1 ]]; then
   export FLASH_CACHE_DIR="${CACHE_DIR}"
   export FLASH_TTCACHE="${CACHE_DIR}/ttcache"
 
-  mkdir -p "$TT_METAL_CACHE" "$TT_METAL_LOGS_PATH" "$FLASH_TTCACHE"
+  NATIVE_DIR="${WRITABLE_CACHE}/native"
+  export MOATGATE_NATIVE_CACHE_DIR="${NATIVE_DIR}"
+  mkdir -p "$TT_METAL_CACHE" "$TT_METAL_LOGS_PATH" "$FLASH_TTCACHE" "$NATIVE_DIR"
+  if command -v gcc >/dev/null 2>&1; then
+    _compile_native() {
+      local src="$1" out="$2"; shift 2
+      [[ -f "$src" ]] || return 0
+      if [[ ! -f "$out" || "$src" -nt "$out" ]]; then
+        local tmp="${out}.tmp.$$"
+        gcc -O3 -march=native "$@" -shared -fPIC "$src" -o "$tmp" -lm && mv -f "$tmp" "$out" || { rm -f "$tmp"; echo "[serve.sh] WARN: precompile failed for $src" >&2; return 0; }
+      fi
+    }
+    _compile_native "${CODE_DIR}/ple_fast.c" "${NATIVE_DIR}/libple_fast.so" -pthread
+    _compile_native "${CODE_DIR}/setr.c" "${NATIVE_DIR}/libsetr.so"
+    _compile_native "${CODE_DIR}/bfpmv.c" "${NATIVE_DIR}/libbfpmv.so" -fopenmp
+  fi
   python3 -u -c "$PY_INNER" &
   CHILD_PID=$!
   CHILD_RC=0
@@ -329,6 +344,8 @@ podman run --rm --name "$CNAME" --network=host \
   -e "TT_METAL_HOME=${TT_HOME_HOST}" \
   -e "TT_METAL_CACHE=/out/ttjit_q38fn_${CARDS//,/_}" \
   -e "TT_METAL_LOGS_PATH=/out/ttlogs_q38fn_adaptive_${PORT}" \
+  -e "MOATGATE_CACHE_DIR=/out" \
+  -e "MOATGATE_NATIVE_CACHE_DIR=/out/native" \
   -e "TT_METAL_INSPECTOR=0" \
   -e "PYTHONPATH=${TT_HOME_HOST}:${TT_HOME_HOST}/ttnn:/w/model:/w" \
   -e "PYTHONDONTWRITEBYTECODE=1" \

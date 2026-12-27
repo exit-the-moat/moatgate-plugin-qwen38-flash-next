@@ -1640,7 +1640,8 @@ class FastDFlash2BatchRunner:
         self._c_walk_lib = None
         if self._c_walk:
             import ctypes
-            _so = os.path.join(_HERE, "libple_fast.so")
+            from native_ext import ensure_so
+            _so = ensure_so("ple_fast.c", "libple_fast.so", cflags=("-pthread",))
             if os.path.isfile(_so):
                 libw = ctypes.CDLL(_so)
                 libw.fast_walk_hproj.argtypes = [

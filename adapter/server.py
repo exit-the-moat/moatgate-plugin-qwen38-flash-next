@@ -28,7 +28,6 @@ def main() -> None:
         ],
         health_paths=("/health",),
         routes=("/v1/chat/completions", "/v1/completions", "/tokenize"),
-        startup_timeout_s=900.0,
     )
     try:
         r.run(bridge.load)

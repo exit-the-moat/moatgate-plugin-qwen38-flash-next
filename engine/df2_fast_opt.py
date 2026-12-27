@@ -796,7 +796,8 @@ class FastDFlash2Runner:
         self.c_walk = os.environ.get("Q4_DF2_C_WALK", "0") == "1"
         if self.c_walk:
             import ctypes
-            libw = ctypes.CDLL(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libple_fast.so"))
+            from native_ext import ensure_so
+            libw = ctypes.CDLL(ensure_so("ple_fast.c", "libple_fast.so", cflags=("-pthread",)))
             libw.fast_walk_hproj.argtypes = [
                 ctypes.c_int, ctypes.c_int, ctypes.c_int,
                 ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,

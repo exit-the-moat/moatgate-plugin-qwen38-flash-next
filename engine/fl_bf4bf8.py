@@ -495,17 +495,23 @@ def load_native_hf(mesh, layer: int, ep_n: int, mode: str = None, sh9: bool = No
             pg_exp_gu, pg_exp_dn, pgb_gu, pgb_dn, layer=layer, cdir=cdir, tp_moe=tp_moe, k4_rep2=k4_rep2,
         )
 
+    t_build = time.time()
+    use_tp4_build = (int(tp_moe) == 4 and nd == 4 and not k4_rep2)
+    build_ep = nd if use_tp4_build else ep_n
+    build_e_loc = 128 if k4_rep2 else (E // build_ep)
+    build_e_tot = build_e_loc + (1 if use_sh9 else 0)
+
     gu_all, dn_all, sh_gu, sh_dn = _load_hf_experts_parallel(layer, use_sh9)
 
-    if ep_n > 1 and nd >= ep_n:
+    if build_ep > 1 and nd >= build_ep:
         card_exps = build_k4_rep2_layout(E)[0] if k4_rep2 else None
         gu_shards, dn_shards = [], []
         for card in range(nd):
-            idx = card_exps[card] if k4_rep2 else list(range(card % ep_n, E, ep_n))
+            idx = card_exps[card] if k4_rep2 else list(range(card % build_ep, E, build_ep))
             g_c = gu_all[idx]
             d_c = dn_all[idx]
             if use_sh9:
-                if (card % ep_n) == 0:
+                if (card % build_ep) == 0:
                     g_c = torch.cat([g_c, sh_gu], dim=0)
                     d_c = torch.cat([d_c, sh_dn], dim=0)
                 else:
@@ -532,16 +538,25 @@ def load_native_hf(mesh, layer: int, ep_n: int, mode: str = None, sh9: bool = No
         t_dn = ttnn.from_torch(_pack_dn_shard(d_c), dtype=dt_dn, layout=TILE, device=mesh, memory_config=DRAM)
 
     del gu_all, dn_all, sh_gu, sh_dn
-    w_gu = _repack_tile_to_pages(mesh, t_gu, wtb_gu, pt_gu, e_tot * pg_exp_gu)
-    w_dn = _repack_tile_to_pages(mesh, t_dn, wtb_dn, pt_dn, e_tot * pg_exp_dn)
+    w_gu = _repack_tile_to_pages(mesh, t_gu, wtb_gu, pt_gu, build_e_tot * pg_exp_gu)
+    w_dn = _repack_tile_to_pages(mesh, t_dn, wtb_dn, pt_dn, build_e_tot * pg_exp_dn)
     ttnn.deallocate(t_gu)
     ttnn.deallocate(t_dn)
     gc.collect()
 
-    if do_cache and not k4_rep2:
+    if (do_cache or use_tp4_build) and not k4_rep2:
         _save_uni_cache_from_dev(
-            w_gu, w_dn, ep_n, use_sh9, gu_bin, dn_bin, sh_gu_bin, sh_dn_bin,
+            w_gu, w_dn, build_ep, use_sh9, gu_bin, dn_bin, sh_gu_bin, sh_dn_bin,
             pg_exp_gu, pg_exp_dn, pgb_gu, pgb_dn,
+        )
+        print(f"[bf4bf8-cache] cache_build L{layer:02d}/{C_.NL} built in {time.time()-t_build:.2f}s", flush=True)
+    if use_tp4_build:
+        ttnn.deallocate(w_gu)
+        ttnn.deallocate(w_dn)
+        gc.collect()
+        return _upload_from_uni_bins(
+            mesh, ep_n, nd, use_sh9, gu_bin, dn_bin, sh_gu_bin, sh_dn_bin,
+            pg_exp_gu, pg_exp_dn, pgb_gu, pgb_dn, layer=layer, cdir=cdir, tp_moe=tp_moe, k4_rep2=k4_rep2,
         )
     return w_gu, w_dn
 
