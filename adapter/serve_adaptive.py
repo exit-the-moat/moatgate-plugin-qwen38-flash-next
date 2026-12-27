@@ -465,7 +465,7 @@ class OpenAIAdaptiveHandler(BaseHTTPRequestHandler):
             st = BRIDGE.engine.stats() if (BRIDGE and BRIDGE.ready) else {"ready": False, "engine": "q38_adaptive"}
             st["status"] = "ok" if st.get("ready") else "loading"
             st["model"] = MODEL_ID
-            st["cards"] = os.environ.get("TT_VISIBLE_DEVICES", "0,3,1,2")
+            st["cards"] = os.environ.get("TT_VISIBLE_DEVICES", "0,1,2,3")
             self._send_json(200, st)
             return
         if path in ("/v1/models", "/models"):

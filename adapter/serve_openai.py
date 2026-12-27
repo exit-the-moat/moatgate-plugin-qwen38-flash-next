@@ -36,7 +36,7 @@ sys.path.insert(0, "/w/model")
 
 
 def _configure_env() -> tuple[int, str]:
-    cards_env = os.environ.get("TT_VISIBLE_DEVICES", "0,3")
+    cards_env = os.environ.get("TT_VISIBLE_DEVICES", "0,1")
     nd = int(os.environ.get("FLASH_ND") or len([c for c in cards_env.split(",") if c.strip()]))
     default_quant = "bf4" if nd == 1 else "bf4_bf8"
     quant = os.environ.get("Q4_QUANT", "").strip().lower() or default_quant
@@ -654,7 +654,7 @@ class Qwen4Engine:
                 248046,
             ) if x is not None
         }
-        cards_str = os.environ.get("TT_VISIBLE_DEVICES", "0,3")
+        cards_str = os.environ.get("TT_VISIBLE_DEVICES", "0,1")
         log(f"Loading {MODEL_ID} ND={ND} quant={QUANT_MODE} on Cards {cards_str} (MAX_CTX={SERVE_MAX_CTX_RAW}, headroom={DRAM_HEADROOM_GB} GB)...")
         self.mc = ft.MeshCtx(trace_mb=int(os.environ.get("TRACE_MB", "112")))
         self.m = ft.TPModel(self.mc, sessions=1, max_ctx=0, kv_fmt="bf16", chunk=CHUNK, counts=None)
@@ -1299,7 +1299,7 @@ class OpenAIHandler(BaseHTTPRequestHandler):
                 "quant": QUANT_MODE,
                 "nd": ND,
                 "model": MODEL_ID,
-                "cards": os.environ.get("TT_VISIBLE_DEVICES", "0,3"),
+                "cards": os.environ.get("TT_VISIBLE_DEVICES", "0,1"),
                 "max_ctx": ENGINE.max_ctx if ENGINE else 0,
                 "dram_gb_per_card": ENGINE.dram_gb if ENGINE else 0.0,
                 "dram_total_gb": ENGINE.dram_total_gb if ENGINE else 0.0,

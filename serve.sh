@@ -11,7 +11,7 @@ if [[ -f /run/.containerenv || -f /.dockerenv ]]; then
   IN_CONTAINER=1
 fi
 
-CARDS="${MOATGATE_CARDS:-${TT_VISIBLE_DEVICES:-0,3,1,2}}"
+CARDS="${MOATGATE_CARDS:-${TT_VISIBLE_DEVICES:-0,1,2,3}}"
 PORT="${MOATGATE_BACKEND_PORT:-8091}"
 IMG="ghcr.io/tenstorrent/tt-inference-server/vllm-tt-metal-src-release-ubuntu-22.04-amd64:0.20.0-de59f8a-03fa3af"
 CNAME="moatgate-qwen38-adaptive-${PORT}"
@@ -28,11 +28,10 @@ if [[ "$NCARDS" -ne 4 ]]; then
   exit 2
 fi
 
-# Canonical closed-ring order for 4x p150a: 0-3-1-2-0
-sorted_cards="$(printf '%s\n' "${CARD_ARR[@]}" | sort -n | tr '\n' ',' | sed 's/,$//')"
-if [[ "$sorted_cards" == "0,1,2,3" ]]; then
-  CARDS="0,3,1,2"
-  CARD_ARR=(0 3 1 2)
+# Closed-ring 4-card topology (override order via Q38_4C_RING_ORDER if needed)
+if [[ -n "${Q38_4C_RING_ORDER:-}" ]]; then
+  CARDS="${Q38_4C_RING_ORDER}"
+  IFS=',' read -r -a CARD_ARR <<< "$CARDS"
 fi
 
 MAX_CTX="${SERVE_MAX_CTX:-auto}"
