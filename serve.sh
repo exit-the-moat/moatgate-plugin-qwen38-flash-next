@@ -35,7 +35,7 @@ if [[ -n "${Q38_4C_RING_ORDER:-}" ]]; then
 fi
 
 MAX_CTX="${SERVE_MAX_CTX:-auto}"
-DRAM_HEADROOM_GB="${SERVE_DRAM_HEADROOM_GB:-3.2}"
+DRAM_HEADROOM_GB="${SERVE_DRAM_HEADROOM_GB:-4.6}"
 MAX_CTX_CAP="${SERVE_MAX_CTX_CAP:-1310720}"
 DF2_MAX_B="${MOATGATE_DF2_MAX_B:-4}"
 PLAIN_MAX_B="${MOATGATE_PLAIN_MAX_B:-32}"
@@ -190,6 +190,9 @@ if [[ "$IN_CONTAINER" -eq 1 ]]; then
   export FLASH_ND=4
   export FLASH_MESH="1,4"
   export FLASH_MGD="${MGD}"
+  [[ -n "${MGD}" && -f "${MGD}" ]] && export TT_MESH_GRAPH_DESC_PATH="${MGD}"
+  export Q4_DF2_CCL_TOPO="${Q4_DF2_CCL_TOPO:-linear}"
+  export PFL_CCL_TOPO="${PFL_CCL_TOPO:-linear}"
   export Q4_PRESET=off
   export MOATGATE_DF2_MAX_B="${DF2_MAX_B}"
   export MOATGATE_PLAIN_MAX_B="${PLAIN_MAX_B}"

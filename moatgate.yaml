@@ -40,7 +40,7 @@ topologies:
     cards: 4
     links: required
     mesh: [1, 4]
-    env: {Q4_QUANT: bf4, SERVE_MAX_CTX: auto, SERVE_DRAM_HEADROOM_GB: "3.2", SERVE_MAX_CTX_CAP: "1310720", OMP_NUM_THREADS: "2"}
+    env: {Q4_QUANT: bf4, SERVE_MAX_CTX: auto, SERVE_DRAM_HEADROOM_GB: "4.6", SERVE_MAX_CTX_CAP: "1310720", Q4_DF2_CCL_TOPO: linear, PFL_CCL_TOPO: linear, OMP_NUM_THREADS: "2"}
     card_dram_gb: 25.9
     host_ram_gb: unmeasured
     cpu_threads: 2
