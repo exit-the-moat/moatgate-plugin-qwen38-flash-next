@@ -123,16 +123,11 @@ print('qwen38-flash-next: mesh closed', flush=True)
 
 # ------------------------------------------------------------------ In-container native path
 if [[ "$IN_CONTAINER" -eq 1 ]]; then
-  FLASH_WORK="${FLASH_WORK_DIR:-/w}"
-  CODE_DIR="${FLASH_CODE_DIR:-/opt/qwen38-flash-next/model}"
+  FLASH_WORK="${FLASH_WORK_DIR:-${SCRIPT_DIR}/engine}"
+  CODE_DIR="${FLASH_CODE_DIR:-${SCRIPT_DIR}/engine}"
   [[ -d "$CODE_DIR" ]] || CODE_DIR="/w/model"
   MGD="${FLASH_MGD:-${CODE_DIR}/p5prep/mgd_1x4_ring_ink.textproto}"
   TT_HOME="${QWEN38_TT_METAL_HOME:-${TT_METAL_HOME:-/home/container_app_user/tt-metal}}"
-
-  # Ensure /out symlink or cache dir exists for fl_unified_profile / flash_tp caches
-  if [[ ! -e /out ]]; then
-    ln -s "$CACHE_DIR" /out 2>/dev/null || true
-  fi
 
   CHILD_PID=""
   CHILD_RC=1
@@ -219,9 +214,11 @@ if [[ "$IN_CONTAINER" -eq 1 ]]; then
   export SERVE_MAX_CTX="${MAX_CTX}"
   export SERVE_DRAM_HEADROOM_GB="${DRAM_HEADROOM_GB}"
   export SERVE_MAX_CTX_CAP="${MAX_CTX_CAP}"
+  export MOATGATE_CACHE_DIR="${CACHE_DIR}"
   export FLASH_CACHE_DIR="${CACHE_DIR}"
+  export FLASH_TTCACHE="${CACHE_DIR}/ttcache"
 
-  mkdir -p "$TT_METAL_CACHE" "$TT_METAL_LOGS_PATH"
+  mkdir -p "$TT_METAL_CACHE" "$TT_METAL_LOGS_PATH" "$FLASH_TTCACHE"
   python3 -u -c "$PY_INNER" &
   CHILD_PID=$!
   CHILD_RC=0
@@ -231,8 +228,8 @@ if [[ "$IN_CONTAINER" -eq 1 ]]; then
 fi
 
 # ------------------------------------------------------------------ Host bare-metal sibling podman path
-FLASH_WORK_HOST="${FLASH_WORK_DIR:-/opt/qwen38-flash-next}"
-FLASH_CODE_HOST="${FLASH_CODE_DIR:-${FLASH_WORK_HOST}/model}"
+FLASH_WORK_HOST="${FLASH_WORK_DIR:-${SCRIPT_DIR}/engine}"
+FLASH_CODE_HOST="${FLASH_CODE_DIR:-${SCRIPT_DIR}/engine}"
 TT_HOME_HOST="${QWEN38_TT_METAL_HOME:-${TT_METAL_HOME:-/home/container_app_user/tt-metal}}"
 MGD="${FLASH_MGD:-/w/model/p5prep/mgd_1x4_ring_ink.textproto}"
 ACQUIRED_LOCKS=()
