@@ -1,8 +1,8 @@
 schema: 1
 id: qwen38-flash-next
 version: 1.1.0
-display_name: "Qwen3.8-Flash-Next (125B-A6B Adaptive DF2/Plain + 1M Paged KV)"
-summary: "125B MoE + 51B N-gram PLE (6B active, q38/unified-best serve_adaptive.py on 4x p150a TP4: DF2 B<=4 / Plain B<=32, LightningIndexer ON, up to 958k ctx)"
+display_name: "Qwen3.8-Flash-Next (125B-A6B Adaptive DF2/Plain + 1.2M Paged KV)"
+summary: "125B MoE + 51B N-gram PLE (6B active, q38/unified-best serve_adaptive.py on 4x p150a TP4: DF2 B<=4 / Plain B<=32, LightningIndexer ON, up to 1.2M ctx on 4card-bf4)"
 modality: chat
 api: [POST /v1/chat/completions, POST /v1/messages]
 model_names: [qwen38-flash-next]
@@ -40,15 +40,15 @@ topologies:
     cards: 4
     links: required
     mesh: [1, 4]
-    env: {Q4_QUANT: bf4, SERVE_MAX_CTX: auto, SERVE_DRAM_HEADROOM_GB: "4.5", OMP_NUM_THREADS: "2"}
+    env: {Q4_QUANT: bf4, SERVE_MAX_CTX: auto, SERVE_DRAM_HEADROOM_GB: "3.2", SERVE_MAX_CTX_CAP: "1310720", OMP_NUM_THREADS: "2"}
     card_dram_gb: 25.9
     host_ram_gb: unmeasured
     cpu_threads: 2
     max_concurrency: 32
     queue_depth: 64
-    context: 958464
+    context: 1200000
     load_min: {warm: 3.2}
-    load_min_source: "4x p150a TP4 Pure bf4 Turbo (191.4s warm ready, 25.94/34.06 GiB/card, 9.27 GB headroom)"
+    load_min_source: "4x p150a TP4 Pure bf4 Turbo (20.53 GB/card resident, 11.10 GiB/card free before KV -> 1.13M tuned / 1.27M aggressive shared paged KV)"
     reset_after_stop: always
 models:
   - {repo: Qwen/Qwen3.8-Flash-Next-FP8, revision: main, local_name: qwen38-flash-next-fp8,
@@ -81,4 +81,4 @@ permissions:
 cache_gb: {4card-bf4: 70, 4card: 89}
 facts:
   - {fact: "4-card TP4 Lossless bf4_bf8 (262k ctx, 31.91/34.06 GiB/card): GSM-60 59/60 (98.3%, GSM-12 12/12), 118.09 med / 167.14 peak tok/s DF2 (AL=3.17, warm 114-167 tok/s), 5/5 cold NIAH 8.5k->233k (4,421-5,344 tok/s HTTP prefill, 45.6s @ 233k, 49.0-54.9 tok/s 160t decode), 17.9x @ 233k prefix cache", source: "4x p150a live HTTP benchmark"}
-  - {fact: "4-card TP4 Pure bf4 Turbo (262k ctx, 25.94/34.06 GiB/card): GSM-60 59/60 (98.3%, GSM-12 12/12), 128.57 agg / 127.63 med / 155.51 peak tok/s DF2 (AL=3.11; 160.8 tok/s direct Fib, 35.80 tok/s Plain M=1 baseline), 5/5 cold NIAH 8.5k->233k (4,567-5,360 tok/s HTTP / 8,889 tok/s kernel prefill, 45.3s @ 233k, 60.0-63.7 tok/s 160t decode), 18.1x @ 233k prefix cache", source: "4x p150a live HTTP benchmark"}
+  - {fact: "4-card TP4 Pure bf4 Turbo (1.13M tuned / 1.27M aggressive ~1.2M shared paged KV, 20.53 GB/card resident, 11.10 GiB/card free before KV, 1.83 GiB/card per 262k KV): GSM-60 59/60 (98.3%), 5/5 cold NIAH 8.5k->233k (18.1x prefix cache); Turbo prefill 10,730 tok/s @ 8k (0.76s) / 7,591 tok/s @ 256k (33.72s); R=8 decode B=1 174.0/155.2 tok/s (8k/250k), B=4 441/439 agg (110.2/109.8 ps), B=24 1,618/1,455 agg (67.4/60.6 ps), B=32 1,755.2/1,696.1 agg (54.9/53.0 ps)", source: "4x p150a live benchmark"}
